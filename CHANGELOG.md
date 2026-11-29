@@ -19,6 +19,13 @@ Release tags are `v<version>` (e.g. `v1.0.0`); `codex-switch.ps1 -Version` and
   refresh. Now codex-switch stops with an error that names the process, before anything is closed
   or moved. Close Codex, then run codex-switch from Explorer (Finder on macOS) or a separate
   terminal. `-Stop` / `--stop` refuse the same way instead of reporting a partial stop as success.
+- **The `.cmd` launchers now reach you with CRLF line endings.** They were stored with LF only,
+  so `git clone` and GitHub's **Code → Download ZIP** gave LF-only batch files, which cmd.exe
+  misreads. `시작하기.cmd` ran its first line, then jumped into the middle of a later one and ran
+  fragments of lines as commands. In an LF-only file `goto` can also miss a label that sits just
+  past a 512-byte boundary. A new `.gitattributes` (`*.cmd -text`, `*.bat -text`) stores them byte
+  for byte, whatever `core.autocrlf` the committer or the downloader has. Only the line endings
+  changed.
 
 ### Added
 
