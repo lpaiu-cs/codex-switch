@@ -3,9 +3,11 @@
 #   tools/test-codex-switch.sh  -  self-check for the macOS build
 #
 #   Exercises the parts that can lose a login if they are wrong: the switch itself (stash ->
-#   activate), the rollback when activation fails, the id_token decode and name validation.
-#   Everything runs against a throwaway CODEX_HOME; no Codex process is touched and no real
-#   credential is read (stop_codex / launch_codex are stubbed after sourcing).
+#   activate), the rollback when activation fails, the id_token decode, name validation, and the
+#   refusal to switch when started from inside Codex. Everything runs against a throwaway
+#   CODEX_HOME; no Codex process is touched and no real credential is read (stop_codex /
+#   launch_codex are stubbed after sourcing; the inside-Codex checks run the real ones against a
+#   fake ps table).
 #
 #   Run:  bash tools/test-codex-switch.sh
 
@@ -121,5 +123,58 @@ printf 'cli_auth_credentials_store = "keyring"\n' > "$CX_CONFIG"
 ( assert_file_credential_store ) 2>/dev/null && fail "keyring credential store should be refused" || true
 printf 'cli_auth_credentials_store = "file"\n' > "$CX_CONFIG"
 assert_file_credential_store || fail "the default file store must be accepted"
+
+# --- started from inside Codex: an error before anything is stopped, never a silent skip ---------
+# The script cannot stop its own process or the shells it was started from. When one of them is
+# Codex (a codex CLI session, a terminal of the desktop app), skipping it let the switch move
+# auth.json out from under a live Codex that rewrites it on its next token refresh. The real
+# codex_pids / stop_codex (stubbed out above) run in a subshell that re-sources the script, against
+# a fake ps table. Its pids are above the macOS maximum, so not even a regression could signal a
+# real process.
+APP=/Applications/ChatGPT.app
+FW="$APP/Contents/Frameworks/Codex Framework.framework/Versions/A"
+detect() {  # <function>, against the table in $FAKE_PS ("pid ppid path" lines; SELF = this script)
+  ( CODEX_SWITCH_LIB=1 . ./codex-switch.sh; resolve_paths
+    ps_snapshot() { printf '%s\n' "${FAKE_PS//SELF/$$}"; }
+    pgrep() { :; }
+    "$1" )
+}
+blocked() {  # <case> <text the error must name>...
+  local name=$1 fn msg want; shift
+  for fn in codex_pids stop_codex; do
+    if msg=$(detect "$fn" 2>&1 >/dev/null); then fail "$name: $fn went ahead instead of refusing"; fi
+    case "$msg" in *'started from inside Codex'*'from Finder or a separate terminal'*) ;;
+      *) fail "$name: $fn failed with the wrong error: $msg" ;; esac
+    for want in "$@"; do
+      case "$msg" in *"$want"*) ;; *) fail "$name: the error does not name $want: $msg" ;; esac
+    done
+  done
+}
+
+FAKE_PS="99999901 1 $APP/Contents/MacOS/ChatGPT
+99999902 99999901 $FW/Resources/codex
+99999903 99999902 /bin/zsh
+SELF 99999903 /bin/bash"
+blocked 'started from a terminal of the desktop app' 'codex (PID 99999902)' 'ChatGPT (PID 99999901)'
+
+FAKE_PS="99999911 1 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+99999912 99999911 /bin/zsh
+99999913 99999912 /opt/homebrew/bin/codex
+SELF 99999913 /bin/bash"
+blocked 'started from a codex CLI session' 'codex (PID 99999913)'
+
+# ...while started from an ordinary terminal, every Codex process is found, and nothing else.
+FAKE_PS="99999911 1 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+99999912 99999911 /bin/zsh
+SELF 99999912 /bin/bash
+99999914 99999911 /bin/zsh
+99999915 99999914 /opt/homebrew/bin/codex
+99999901 1 $APP/Contents/MacOS/ChatGPT
+99999902 99999901 $FW/Resources/codex
+99999903 99999902 /bin/zsh
+99999904 99999903 /usr/bin/python3"
+got=$(detect codex_pids | tr ' ' '\n' | sort | tr '\n' ' ')
+[ "$got" = '99999901 99999902 99999903 99999904 99999915 ' ] ||
+  fail "started from an ordinary terminal: expected the five Codex pids, got '$got'"
 
 printf 'all checks passed\n'

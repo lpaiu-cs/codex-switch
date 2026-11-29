@@ -127,8 +127,9 @@ function Resolve-CodexPaths {
 # Nor the package's Windows service (codex-windows-sandbox-service.exe): it runs as LocalSystem,
 # outlives the app, cannot be stopped by the user, and serves the command sandbox rather than an
 # account. Its image path is not even readable from here, so no path pattern can match it.
-# Our own process and its ancestors are never returned, so running this from a terminal that Codex
-# itself spawned cannot make the script kill its own shell.
+# Our own process and the shells it was started from can never be stopped from here. If one of them
+# IS Codex - the script was started from a codex CLI session, a terminal of the desktop app, a
+# runtime Codex runs commands in - this throws instead of returning: see the check below.
 function Get-CodexProcesses {
   # A failed query must never come back as "nothing is running": that is the one wrong answer with
   # teeth here, because Stop-Codex would skip the package termination and a switch would then move
@@ -146,7 +147,7 @@ function Get-CodexProcesses {
     if (-not $children.ContainsKey($pp)) { $children[$pp] = New-Object 'System.Collections.Generic.List[int]' }
     $children[$pp].Add($id)
   }
-  # Protect ourselves and the chain of shells we were launched from.
+  # Ourselves and the chain of shells we were launched from.
   $protected = New-Object 'System.Collections.Generic.HashSet[int]'
   $cur = $PID
   while ($cur -and $byId.ContainsKey($cur) -and $protected.Add($cur)) { $cur = [int]$byId[$cur].ParentProcessId }
@@ -169,9 +170,9 @@ function Get-CodexProcesses {
 
   $seen  = New-Object 'System.Collections.Generic.HashSet[int]'
   $queue = New-Object 'System.Collections.Generic.Queue[int]'
+  $blocking = New-Object 'System.Collections.Generic.List[object]'
   foreach ($p in $all) {
     $id = [int]$p.ProcessId
-    if ($protected.Contains($id)) { continue }
     $path = [string]$p.ExecutablePath
     $name = [string]$p.Name
     $isRoot = $false
@@ -179,14 +180,26 @@ function Get-CodexProcesses {
     if (-not $isRoot -and $namePats -contains $name.ToLowerInvariant()) { $isRoot = $true }
     # npm shim: node.exe running .../@openai/codex/bin/codex.js
     if (-not $isRoot -and $name -ieq 'node.exe' -and [string]$p.CommandLine -like '*\@openai\codex*codex.js*') { $isRoot = $true }
-    if ($isRoot -and $seen.Add($id)) { [void]$queue.Enqueue($id) }
+    if (-not $isRoot) { continue }
+    if ($protected.Contains($id)) { $blocking.Add($p) }
+    elseif ($seen.Add($id)) { [void]$queue.Enqueue($id) }
   }
+  # Started from inside Codex. That Codex cannot be stopped from here - it is this script's own
+  # process or the console it runs in - and leaving it out of the result, which is what this used to
+  # do, let Stop-Codex report success and the switch move auth.json out from under a live Codex that
+  # rewrites the file in place on its next token refresh. So refuse before anything is stopped.
+  if ($blocking.Count) {
+    $list = ($blocking | ForEach-Object { "$($_.Name) (PID $($_.ProcessId))" }) -join ', '
+    throw "codex-switch was started from inside Codex ($list), and cannot close the Codex it is running in. Nothing was closed and auth.json was left alone. Close Codex, then run codex-switch from Explorer or a separate terminal."
+  }
+  # No protected process can be reached from here: a descendant of a root that is one of ours would
+  # have that root among our ancestors, and that has just been refused.
   $out = New-Object 'System.Collections.Generic.List[object]'
   while ($queue.Count -gt 0) {
     $id = $queue.Dequeue()
-    if (-not $protected.Contains($id)) { $out.Add($byId[$id]) }
+    $out.Add($byId[$id])
     if ($children.ContainsKey($id)) {
-      foreach ($c in $children[$id]) { if (-not $protected.Contains($c) -and $seen.Add($c)) { [void]$queue.Enqueue($c) } }
+      foreach ($c in $children[$id]) { if ($seen.Add($c)) { [void]$queue.Enqueue($c) } }
     }
   }
   return $out.ToArray()   # ToArray, not @($out): @() on a List[object] throws in PS 5.1
