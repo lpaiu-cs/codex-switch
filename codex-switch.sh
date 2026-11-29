@@ -130,11 +130,16 @@ is_codex_path() {
   return 1
 }
 
-# Every Codex pid: the roots above, then their descendants swept through the parent map. This
-# script's own process and the shells it was started from are never returned, so running it from
-# a terminal Codex itself spawned cannot kill the shell out from under it.
+# Every Codex pid: the roots above, then their descendants swept through the parent map.
+#
+# This script's own process and the shells it was started from can never be stopped from here. If
+# one of them IS Codex - the script was started from a codex CLI session or a terminal of the
+# desktop app - that Codex can neither be closed nor skipped: skipping it, which is what this used
+# to do, let the switch report success and move auth.json out from under a live Codex that rewrites
+# the file in place on its next token refresh. So that dies instead, before anything is stopped.
+# Callers must not run this inside a for-list: there the die would only end the substitution.
 codex_pids() {
-  local snap protected seen queue out cur pid ppid path child line bundles bundle
+  local snap protected seen queue out cur pid ppid path child line bundles bundle blocking=''
 
   snap=$(ps_snapshot)
 
@@ -151,10 +156,13 @@ codex_pids() {
     [ -n "$line" ] || continue
     pid=${line%% *};  line=${line#* }
     ppid=${line%% *}; path=${line#* }
-    case "$protected" in *" $pid "*) continue ;; esac
     case "$seen"      in *" $pid "*) continue ;; esac
     if is_codex_path "$path"; then
-      seen="$seen$pid "; queue="$queue $pid"
+      seen="$seen$pid "
+      case "$protected" in
+        *" $pid "*) blocking="$blocking, ${path##*/} (PID $pid)" ;;
+        *)          queue="$queue $pid" ;;
+      esac
       # Remember which .app a match came out of. A helper is matched on its framework path even
       # when the bundle sits somewhere unexpected, and the app's main process is that helper's
       # PARENT - so the descendant sweep alone would leave it running.
@@ -173,26 +181,37 @@ codex_pids() {
       [ -n "$line" ] || continue
       pid=${line%% *};  line=${line#* }
       ppid=${line%% *}; path=${line#* }
-      case "$protected" in *" $pid "*) continue ;; esac
       case "$seen"      in *" $pid "*) continue ;; esac
-      case "$path"      in "$bundle"/*) seen="$seen$pid "; queue="$queue $pid" ;; esac
+      case "$path"      in "$bundle"/*) ;; *) continue ;; esac
+      seen="$seen$pid "
+      case "$protected" in
+        *" $pid "*) blocking="$blocking, ${path##*/} (PID $pid)" ;;
+        *)          queue="$queue $pid" ;;
+      esac
     done <<<"$snap"
   done <<<"$(printf '%s' "$bundles" | sort -u)"
 
   # The npm shim is a node process running .../@openai/codex/bin/codex.js; its own image path is
   # just node, so it is matched on the command line instead.
   for pid in $(pgrep -f '@openai/codex.*codex\.js' 2>/dev/null || true); do
-    case "$protected" in *" $pid "*) continue ;; esac
     case "$seen"      in *" $pid "*) continue ;; esac
-    seen="$seen$pid "; queue="$queue $pid"
+    seen="$seen$pid "
+    case "$protected" in
+      *" $pid "*) blocking="$blocking, node (PID $pid)" ;;
+      *)          queue="$queue $pid" ;;
+    esac
   done
 
+  [ -z "$blocking" ] ||
+    die "codex-switch was started from inside Codex (${blocking#, }), and cannot close the Codex it is running in. Nothing was closed and auth.json was left alone. Close Codex, then run codex-switch from Finder or a separate terminal."
+
+  # No protected process can be reached from here: a descendant of a root that is one of ours would
+  # have that root among our ancestors, and that has just been refused.
   out=''
   while [ -n "${queue// /}" ]; do
     set -- $queue; pid=$1; shift; queue="$*"
     out="$out $pid"
     for child in $(awk -v p="$pid" '$2 == p { print $1 }' <<<"$snap"); do
-      case "$protected" in *" $child "*) continue ;; esac
       case "$seen"      in *" $child "*) continue ;; esac
       seen="$seen$child "; queue="$queue $child"
     done
@@ -205,9 +224,10 @@ codex_pids() {
 # detection and fake an "all closed". SIGTERM first so the desktop app can flush its state, then
 # SIGKILL for whatever is still standing after ~2 seconds. Prints how many processes were closed.
 stop_codex() {
-  local tracked=' ' alive pid round
+  local tracked=' ' alive pid round pids
   for round in $(seq 1 40); do
-    for pid in $(codex_pids); do
+    pids=$(codex_pids) || exit 1   # its die has been printed; a for-list would have swallowed it
+    for pid in $pids; do
       case "$tracked" in *" $pid "*) ;; *) tracked="$tracked$pid " ;; esac
     done
     alive=''

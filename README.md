@@ -258,8 +258,10 @@ macOS:
 
 **Not** matched, on either platform: the regular ChatGPT desktop app — `OpenAI.ChatGPT-Desktop` on
 Windows, `com.openai.chat` on macOS. Both ship an executable called ChatGPT, which is exactly why
-matching is by path and bundle id, never by name. The shell you ran the script from is protected
-too, even if Codex spawned it.
+matching is by path and bundle id, never by name. The script never closes the shell it was started
+from. If that shell runs inside Codex (a `codex` CLI session, a terminal of the desktop app), it
+stops with an error instead and closes and moves nothing: close Codex, then run codex-switch from
+Explorer / Finder or a separate terminal.
 
 </details>
 
@@ -603,7 +605,9 @@ macOS:
 
 일반 ChatGPT 데스크톱 앱은 **양쪽 모두에서 잡지 않습니다** — Windows의 `OpenAI.ChatGPT-Desktop`,
 macOS의 `com.openai.chat`. 둘 다 실행 파일 이름이 ChatGPT 라서, 이름이 아니라 경로와 번들 ID로
-판정하는 이유가 바로 이것입니다. 스크립트를 실행한 셸도 Codex가 띄운 것이든 아니든 보호됩니다.
+판정하는 이유가 바로 이것입니다. 스크립트는 자신을 실행한 셸을 닫지 않습니다. 그 셸이 Codex 안에서
+돌고 있으면(`codex` CLI 세션, 데스크톱 앱의 터미널) 아무것도 닫거나 옮기지 않고 오류로 멈춥니다.
+Codex를 닫고 탐색기·Finder나 별도 터미널에서 다시 실행하세요.
 
 </details>
 

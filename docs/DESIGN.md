@@ -91,8 +91,15 @@ refresh token 은 1회용이다. 활성 계정이 쓰는 동안 저장소에 복
 
 제외:
 - `*\WindowsApps\OpenAI.ChatGPT-Desktop_*` (일반 ChatGPT 앱. 같은 exe 이름 계열이므로 이름 매칭을 쓰면 오살한다)
-- 자기 자신 `$PID` 와 그 조상. Codex 가 띄운 셸에서 실행됐을 때 자살 방지
+- 자기 자신 `$PID` 와 그 조상(자기 프로세스나 자기가 도는 콘솔을 죽이게 된다). 단 결과에서 조용히 빼지 않는다: 그중 Codex 가 있으면 오류다(아래)
 - 패키지 서비스 `codex-windows-sandbox-service.exe` (`CodexSandboxService.OpenAI.Codex`, LocalSystem, 26.1117 부터). 사용자가 멈출 수 없고 계정이 아니라 명령 샌드박스를 맡는다. 실행 경로도 읽히지 않으므로 경로 술어에 걸리지 않는다. 이름 술어에도 넣지 않는다(넣으면 종료 실패 → "still running" 으로 전환이 막힌다)
+
+**2026-11-30 수정 (미출시): Codex 안에서 실행되면 거절한다.** 1.1.1 까지는 자기 자신과 조상을 결과에서 조용히 뺐다. 그런데 조상 중 하나가 Codex 이면(실행 중인 `codex` CLI 세션에 codex-switch 실행을 시키거나, 데스크톱 앱의 터미널에서 실행하거나, Codex 런타임 `pwsh.exe` 가 실행하는 경우) 그 Codex 는 끝까지 살아 있는데 `Stop-Codex` 는 성공을 보고했고, 전환은 살아 있는 Codex 밑에서 `auth.json` 을 옮겼다. 그 Codex 는 다음 토큰 갱신 때 파일을 제자리에 다시 쓴다. 이 도구가 막으려는 바로 그 손상이다. 이제 보호 집합(자신 + 조상) 중 루트 술어에 걸리는 프로세스가 하나라도 있으면 `Get-CodexProcesses` 가 그 이름과 PID 를 담아 예외를 던진다("started from inside Codex … Close Codex, then run codex-switch from Explorer or a separate terminal"). `Stop-Codex` 의 첫 동작이 이 호출이므로 아무것도 닫거나 옮기기 전에 멈춘다. `-Stop` 도 같다. 이전에는 나머지만 닫고 "Codex is stopped" 를 보고할 수 있었다.
+
+- 이 검사를 통과하면 자손 수집에서 보호 프로세스가 나올 수 없다. 어떤 루트의 자손이 보호 프로세스라면, 조상 사슬이 같은 부모 링크를 따라 그 루트까지 올라가므로 루트도 보호 집합에 있고, 그 경우는 이미 거절됐다. 그래서 자손 수집 쪽의 보호 집합 검사는 지웠다.
+- macOS `codex_pids` 도 같은 규칙으로 die 한다(안내 문구는 Explorer 대신 Finder). `stop_codex` 는 결과를 변수로 받고 실패하면 `exit 1` 한다. `for pid in $(codex_pids)` 로 받으면 die 가 명령 치환 안에서만 끝나, 빈 목록이 "아무것도 안 돈다" 로 읽히기 때문이다.
+- 검증: `tools/test-detect.ps1` 은 실제 `Get-CodexProcesses`·`Stop-Codex` 를 AST 로 꺼내 가짜 프로세스 표(데스크톱 앱 터미널, CLI 세션, npm 설치본, 런타임 pwsh, Explorer 실행 대조군)로 돌린다. 정지 동작은 모두 기록만 하는 대역이다. `tools/test-codex-switch.sh` 에 macOS 의 같은 사례가 있다. 둘 다 수정 전 스크립트에서는 실패한다.
+- 남은 틈(미적용): Windows 의 `ParentProcessId` 는 부모가 끝난 뒤에도 남는 숫자다. 그 PID 가 재사용되면 조상 사슬이 무관한 프로세스로 이어질 수 있다. 예를 들어 `explorer.exe` 의 부모 `userinit.exe` 는 로그온 직후 끝나는데, 그 PID 를 나중에 뜬 Codex 프로세스가 받으면 Explorer 에서 실행해도 거절된다. 실패 방향은 안전하다(아무것도 옮기지 않고, Codex 를 닫으면 풀린다). 같은 재사용 때문에 자손 수집이 무관한 프로세스를 Codex 의 자식으로 잡을 수도 있다(이건 이번 수정 전부터 있던 문제다). 둘 다 부모의 `CreationDate` 가 자식보다 늦으면 링크를 끊는 방식으로 막을 수 있다. macOS 는 부모가 끝나면 launchd(1)로 재부모화되므로 해당하지 않는다.
 
 메뉴와 README 에 "터미널·VS Code 에서 돌던 codex 세션도 함께 닫힌다" 를 명시한다.
 

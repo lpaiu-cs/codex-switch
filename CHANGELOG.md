@@ -6,6 +6,27 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Release tags are `v<version>` (e.g. `v1.0.0`); `codex-switch.ps1 -Version` and
 `codex-switch.sh --version` report the version of the copy you have.
 
+## [Unreleased]
+
+### Fixed
+
+- **Started from inside Codex, a switch moved `auth.json` out from under a live Codex.**
+  codex-switch never stops its own process or the shells it was started from, and it used to
+  leave them out without a word. When one of them was Codex itself, that Codex was never stopped
+  but the stop still reported success. This happens when a `codex` CLI session runs the script, or
+  it is run from a terminal of the desktop app or by a runtime Codex runs commands in. The switch
+  then moved `auth.json` while that process could still rewrite it in place on its next token
+  refresh. Now codex-switch stops with an error that names the process, before anything is closed
+  or moved. Close Codex, then run codex-switch from Explorer (Finder on macOS) or a separate
+  terminal. `-Stop` / `--stop` refuse the same way instead of reporting a partial stop as success.
+
+### Added
+
+- **`tools/test-detect.ps1`**: runs the real `Get-CodexProcesses` and `Stop-Codex` against fake
+  process tables. The cases are: started from the desktop app's terminal, from a CLI session, from
+  an npm install, by a Codex runtime, and from Explorer with Codex running elsewhere. Every stop
+  action is stubbed out. `tools/test-codex-switch.sh` has the same cases for macOS.
+
 ## [1.1.1] - 2026-11-27
 
 ### Fixed
@@ -130,6 +151,7 @@ redesigned around how Codex actually stores an account (see [docs/DESIGN.md](doc
   `thread_history_1.sqlite`, `state_5.sqlite`, `memories/` per profile for users who need thread
   history kept apart between accounts.
 
+[Unreleased]: https://github.com/lpaiu-cs/codex-switch/compare/v1.1.1...HEAD
 [1.1.1]: https://github.com/lpaiu-cs/codex-switch/releases/tag/v1.1.1
 [1.1.0]: https://github.com/lpaiu-cs/codex-switch/releases/tag/v1.1.0
 [1.0.1]: https://github.com/lpaiu-cs/codex-switch/releases/tag/v1.0.1
