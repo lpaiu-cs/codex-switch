@@ -1,0 +1,4 @@
+# cmd.exe needs CRLF. Store these byte for byte so clones and zip downloads keep CRLF,
+# whatever core.autocrlf the committer or the downloader has.
+*.cmd -text
+*.bat -text
